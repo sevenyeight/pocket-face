@@ -191,9 +191,9 @@
     }
 
     function getApiKey(forcePrompt = false) {
-      let key = localStorage.getItem(KEY_STORAGE);
+      let key = (localStorage.getItem(KEY_STORAGE) || '').trim();
       if (!key || forcePrompt) {
-        const entered = prompt('Gemini API key (saved locally):', key || '');
+        const entered = prompt('Gemini API key (saved locally):', key);
         if (entered && entered.trim()) {
           key = entered.trim();
           localStorage.setItem(KEY_STORAGE, key);
@@ -203,12 +203,15 @@
     }
 
     function configureBridge() {
-      const currentUrl = localStorage.getItem(BRIDGE_URL_STORAGE) || '';
-      const currentToken = localStorage.getItem(BRIDGE_TOKEN_STORAGE) || '';
-      const url = prompt('Apps Script Web App URL (leave blank to disable):', currentUrl);
+      const currentUrl = (localStorage.getItem(BRIDGE_URL_STORAGE) || '').trim();
+      const currentToken = (localStorage.getItem(BRIDGE_TOKEN_STORAGE) || '').trim();
+      const url = prompt('Apps Script Web App URL (ends in /exec):', currentUrl);
       if (url !== null) localStorage.setItem(BRIDGE_URL_STORAGE, url.trim());
       const token = prompt('Apps Script SECRET_TOKEN:', currentToken);
       if (token !== null) localStorage.setItem(BRIDGE_TOKEN_STORAGE, token.trim());
+      statusEl.textContent = (localStorage.getItem(BRIDGE_URL_STORAGE) && localStorage.getItem(BRIDGE_TOKEN_STORAGE))
+        ? 'SYNC SAVED'
+        : 'SYNC EMPTY';
     }
 
     keyBtn.addEventListener('click', (e) => {
@@ -243,9 +246,13 @@
     }
 
     async function runBridgeAction(payload) {
-      const url = localStorage.getItem(BRIDGE_URL_STORAGE);
-      const token = localStorage.getItem(BRIDGE_TOKEN_STORAGE);
-      if (!url || !token || payload.action === 'none') return;
+      const url = (localStorage.getItem(BRIDGE_URL_STORAGE) || '').trim();
+      const token = (localStorage.getItem(BRIDGE_TOKEN_STORAGE) || '').trim();
+      if (!url || !token) {
+        statusEl.textContent = 'SYNC EMPTY — CHECK TOP LEFT';
+        addFeed('SYNC ERROR: Missing URL or token');
+        return;
+      }
 
       try {
         await fetch(url, {
@@ -254,8 +261,10 @@
           headers: { 'Content-Type': 'text/plain' },
           body: JSON.stringify({ ...payload, token })
         });
+        statusEl.textContent = `SYNC SENT [${payload.action}]`;
         addFeed(`SYNC [${payload.action}]: ${payload.text || ''}`);
       } catch (err) {
+        statusEl.textContent = 'SYNC ERR: ' + err.message;
         addFeed('SYNC ERROR: ' + err.message);
       }
     }
@@ -314,6 +323,8 @@
             text: parsed.text || userText,
             start: parsed.start || ''
           });
+        } else {
+          statusEl.textContent = 'NO ACTION (GEMINI SAID NONE)';
         }
         isBusy = false;
         speak(reply);
