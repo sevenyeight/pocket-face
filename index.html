@@ -6,6 +6,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#000000" />
+  <link rel="manifest" href="manifest.json" />
   <title>Steven — Pocket Companion</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -86,6 +87,7 @@
       text-align: center;
       padding: 0 12px;
       max-width: 680px;
+      word-break: break-word;
     }
 
     #feed {
@@ -149,7 +151,7 @@
         <div class="bar"></div>
         <div class="bar"></div>
       </div>
-      <div id="status">TAP TO START STEVEN</div>
+      <div id="status">TAP EYES TO TALK</div>
     </div>
     <div id="feed"></div>
   </div>
@@ -166,8 +168,7 @@
     const BRIDGE_URL_STORAGE = 'steven_bridge_url';
     const BRIDGE_TOKEN_STORAGE = 'steven_bridge_token';
     const MODEL = 'models/gemini-3.5-flash-lite';
-    const WAKE_WORD = /\b(hey\s+)?steven\b/i;
-    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const WAKE_WORD = /\b(hey\s+)?ste(v|ph)en\b/i;
 
     const SYSTEM_PROMPT = [
       'You are Steven, a concise pocket companion.',
@@ -178,9 +179,9 @@
 
     let history = [];
     let recognition = null;
-    let isRunning = false;
-    let isAwake = false;
+    let isListening = false;
     let isSpeaking = false;
+    let lastTranscript = '';
 
     function addFeed(line) {
       const div = document.createElement('div');
@@ -212,19 +213,6 @@
     keyBtn.addEventListener('click', (e) => { e.stopPropagation(); getApiKey(true); });
     syncBtn.addEventListener('click', (e) => { e.stopPropagation(); configureBridge(); });
 
-    function setIdleStatus() {
-      if (isAwake) {
-        document.body.className = 'listening';
-        statusEl.textContent = 'LISTENING...';
-      } else if (isRunning && !isIOS) {
-        document.body.className = 'standby';
-        statusEl.textContent = 'SAY "HEY STEVEN"';
-      } else {
-        document.body.className = '';
-        statusEl.textContent = isIOS ? 'TAP TO TALK' : 'TAP TO START STEVEN';
-      }
-    }
-
     function speak(text) {
       isSpeaking = true;
       document.body.className = 'listening speaking';
@@ -233,8 +221,16 @@
 
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.05;
-      utter.onend = () => { isSpeaking = false; setIdleStatus(); };
-      utter.onerror = () => { isSpeaking = false; setIdleStatus(); };
+      utter.onend = () => {
+        isSpeaking = false;
+        document.body.className = 'standby';
+        statusEl.textContent = 'TAP EYES TO TALK';
+      };
+      utter.onerror = () => {
+        isSpeaking = false;
+        document.body.className = 'standby';
+        statusEl.textContent = 'TAP EYES TO TALK';
+      };
 
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
@@ -270,6 +266,7 @@
     async function askGemini(userText) {
       const apiKey = getApiKey();
       if (!apiKey) {
+        document.body.className = '';
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
@@ -320,70 +317,67 @@
       }
     }
 
-    function startListening(continuousMode) {
+    function startSingleListen() {
       if (!getApiKey()) {
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
       if (!SpeechRecognition) {
-        speak('Voice recognition is unavailable in this browser.');
+        statusEl.textContent = 'NO SPEECH API IN THIS BROWSER';
+        return;
+      }
+      if (isListening && recognition) {
+        try { recognition.stop(); } catch (_) {}
         return;
       }
 
-      if (recognition && !continuousMode) {
-        isAwake = true;
-        setIdleStatus();
-        return;
-      }
-
+      lastTranscript = '';
       recognition = new SpeechRecognition();
       recognition.lang = 'en-US';
       recognition.continuous = false;
       recognition.interimResults = true;
 
-      const heard = event.results[event.results.length - 1][0].transcript.trim();
-statusEl.textContent = 'HEARD: ' + heard; // live check on screen
+      recognition.onstart = () => {
+        isListening = true;
+        document.body.className = 'listening';
+        statusEl.textContent = 'LISTENING...';
+      };
+
       recognition.onresult = (event) => {
-        if (isSpeaking) return;
-        const heard = event.results[event.results.length - 1][0].transcript.trim();
-        if (!heard) return;
-
-        if (!continuousMode) {
-          askGemini(heard);
-          return;
+        let text = '';
+        for (let i = 0; i < event.results.length; i++) {
+          text += event.results[i][0].transcript;
         }
+        lastTranscript = text.trim();
+        statusEl.textContent = 'HEARD: ' + lastTranscript;
+      };
 
-        if (!isAwake) {
-          if (WAKE_WORD.test(heard)) {
-            const inlineCmd = heard.replace(WAKE_WORD, '').trim();
-            if (inlineCmd.length > 2) askGemini(inlineCmd);
-            else { isAwake = true; speak('Yes?'); }
-          }
-        } else {
-          isAwake = false;
-          askGemini(heard);
-        }
+      recognition.onerror = (event) => {
+        isListening = false;
+        document.body.className = 'standby';
+        statusEl.textContent = 'MIC ERR: ' + event.error;
       };
 
       recognition.onend = () => {
-        if (isRunning && continuousMode) {
-          setTimeout(() => { try { recognition.start(); } catch (_) {} }, 300);
-        } else {
-          setIdleStatus();
+        isListening = false;
+        if (lastTranscript.length > 0 && !isSpeaking) {
+          const cleaned = lastTranscript.replace(WAKE_WORD, '').trim();
+          askGemini(cleaned || lastTranscript);
+        } else if (!isSpeaking) {
+          document.body.className = 'standby';
+          statusEl.textContent = 'TAP EYES TO TALK';
         }
       };
 
-      isRunning = true;
-      isAwake = !continuousMode;
-      setIdleStatus();
-      try { recognition.start(); } catch (_) {}
+      try {
+        recognition.start();
+      } catch (err) {
+        statusEl.textContent = 'START ERR: ' + err.message;
+      }
     }
 
-    stage.addEventListener('click', async () => {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        try { await document.documentElement.requestFullscreen(); } catch (_) {}
-      }
-      startListening(!isIOS);
+    stage.addEventListener('click', () => {
+      startSingleListen();
     });
   </script>
 </body>
