@@ -141,7 +141,6 @@
 
     const STORAGE_KEY = 'gemini_api_key';
     const MODEL = 'models/gemini-3.5-flash-lite';
-    const NTFY_TOPIC = 'd78-cat22-log-8492'; // Change this to your own private topic
     const WAKE_WORD = /\b(hey\s+)?steven\b/i;
     const SYSTEM_PROMPT = 'You are Steven, a friendly, concise pocket companion living inside a flip phone. Reply in 1 to 2 short spoken sentences with no markdown, asterisks, or emojis.';
 
@@ -150,14 +149,6 @@
     let isRunning = false;
     let isAwake = false;
     let isSpeaking = false;
-
-    function logToMac(text) {
-      if (!NTFY_TOPIC) return;
-      fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
-        method: 'POST',
-        body: text
-      }).catch(() => {});
-    }
 
     function getApiKey(forcePrompt = false) {
       let key = localStorage.getItem(STORAGE_KEY);
@@ -220,7 +211,6 @@
 
       document.body.className = 'thinking';
       statusEl.textContent = userText;
-      logToMac('YOU: ' + userText);
 
       history.push({ role: 'user', parts: [{ text: userText }] });
       if (history.length > 8) history = history.slice(-8);
@@ -246,13 +236,11 @@
 
         const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'I did not catch that.';
         history.push({ role: 'model', parts: [{ text: reply }] });
-        logToMac('AI: ' + reply);
         speak(reply);
       } catch (err) {
         history.pop();
         document.body.className = 'standby';
         statusEl.textContent = 'ERROR: ' + err.message;
-        logToMac('ERROR: ' + err.message);
       }
     }
 
@@ -266,7 +254,6 @@
         return;
       }
       if (isRunning) {
-        // Manual tap while running toggles immediate listening
         isAwake = true;
         setIdleStatus();
         return;
@@ -278,7 +265,7 @@
       recognition.interimResults = false;
 
       recognition.onresult = (event) => {
-        if (isSpeaking) return; // Ignore its own voice output
+        if (isSpeaking) return;
         const heard = event.results[event.results.length - 1][0].transcript.trim();
         if (!heard) return;
 
@@ -298,9 +285,7 @@
         }
       };
 
-      recognition.onerror = () => {
-        // Keep looping silently on minor timeouts/no-speech
-      };
+      recognition.onerror = () => {};
 
       recognition.onend = () => {
         if (isRunning) {
