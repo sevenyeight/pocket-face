@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#000000" />
-  <title>Pocket Companion</title>
+  <title>Steven — Pocket Companion</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -16,12 +16,15 @@
       color: #00f0ff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", monospace;
       overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
       user-select: none;
       -webkit-tap-highlight-color: transparent;
+    }
+
+    #layout {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      grid-template-rows: 1fr auto;
     }
 
     #stage {
@@ -32,14 +35,13 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
+      padding: 16px;
     }
 
-    /* Animated Eyes */
     #eyes {
       display: flex;
       gap: 36px;
       margin-bottom: 24px;
-      transition: transform 0.2s ease;
     }
     .eye {
       width: 54px;
@@ -51,7 +53,6 @@
       transition: all 0.2s ease;
     }
 
-    /* Waveform Bars */
     #wave {
       display: none;
       align-items: center;
@@ -72,7 +73,6 @@
     .bar:nth-child(4) { animation-delay: 0.3s; }
     .bar:nth-child(5) { animation-delay: 0.4s; }
 
-    /* States */
     body.standby .eye { opacity: 0.75; box-shadow: 0 0 14px rgba(0, 240, 255, 0.45); }
     body.listening #eyes { display: none; }
     body.listening #wave { display: flex; }
@@ -82,18 +82,33 @@
     #status {
       font-size: 13px;
       letter-spacing: 0.6px;
-      opacity: 0.85;
+      opacity: 0.9;
       text-align: center;
-      padding: 0 16px;
-      min-height: 20px;
-      max-height: 72px;
-      overflow: hidden;
+      padding: 0 12px;
+      max-width: 680px;
     }
 
-    #key-btn {
+    #feed {
+      display: none;
+      max-height: 32vh;
+      overflow-y: auto;
+      border-top: 1px solid rgba(0, 240, 255, 0.2);
+      padding: 10px 14px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.82);
+      background: rgba(0, 240, 255, 0.03);
+    }
+
+    @media (min-width: 600px) {
+      #feed { display: block; }
+      .eye { width: 72px; height: 96px; }
+      #status { font-size: 16px; }
+    }
+
+    .hud-btn {
       position: fixed;
       top: 10px;
-      right: 12px;
       background: rgba(255, 255, 255, 0.08);
       color: #00f0ff;
       border: 1px solid rgba(0, 240, 255, 0.3);
@@ -104,6 +119,8 @@
       cursor: pointer;
       z-index: 10;
     }
+    #sync-btn { left: 12px; }
+    #key-btn { right: 12px; }
 
     @keyframes blink {
       0%, 92%, 100% { transform: scaleY(1); }
@@ -116,33 +133,48 @@
   </style>
 </head>
 <body>
-  <button id="key-btn" type="button">KEY</button>
+  <button id="sync-btn" class="hud-btn" type="button">SYNC</button>
+  <button id="key-btn" class="hud-btn" type="button">KEY</button>
 
-  <div id="stage">
-    <div id="eyes">
-      <div class="eye"></div>
-      <div class="eye"></div>
+  <div id="layout">
+    <div id="stage">
+      <div id="eyes">
+        <div class="eye"></div>
+        <div class="eye"></div>
+      </div>
+      <div id="wave">
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+      </div>
+      <div id="status">TAP TO START STEVEN</div>
     </div>
-    <div id="wave">
-      <div class="bar"></div>
-      <div class="bar"></div>
-      <div class="bar"></div>
-      <div class="bar"></div>
-      <div class="bar"></div>
-    </div>
-    <div id="status">TAP TO START "HEY STEVEN"</div>
+    <div id="feed"></div>
   </div>
 
   <script>
     const stage = document.getElementById('stage');
     const statusEl = document.getElementById('status');
+    const feedEl = document.getElementById('feed');
     const keyBtn = document.getElementById('key-btn');
+    const syncBtn = document.getElementById('sync-btn');
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-    const STORAGE_KEY = 'gemini_api_key';
+    const KEY_STORAGE = 'gemini_api_key';
+    const BRIDGE_URL_STORAGE = 'steven_bridge_url';
+    const BRIDGE_TOKEN_STORAGE = 'steven_bridge_token';
     const MODEL = 'models/gemini-3.5-flash-lite';
     const WAKE_WORD = /\b(hey\s+)?steven\b/i;
-    const SYSTEM_PROMPT = 'You are Steven, a friendly, concise pocket companion living inside a flip phone. Reply in 1 to 2 short spoken sentences with no markdown, asterisks, or emojis.';
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+    const SYSTEM_PROMPT = [
+      'You are Steven, a concise pocket companion.',
+      'Respond ONLY as raw JSON with no markdown fences:',
+      '{"say":"short spoken reply","action":"none|note|task|calendar","text":"note or task title","start":"ISO datetime or empty"}',
+      'Use action "note" for logs/notes, "task" for to-dos, "calendar" for reminders/events, otherwise "none".'
+    ].join(' ');
 
     let history = [];
     let recognition = null;
@@ -150,33 +182,46 @@
     let isAwake = false;
     let isSpeaking = false;
 
+    function addFeed(line) {
+      const div = document.createElement('div');
+      div.textContent = line;
+      feedEl.prepend(div);
+    }
+
     function getApiKey(forcePrompt = false) {
-      let key = localStorage.getItem(STORAGE_KEY);
+      let key = localStorage.getItem(KEY_STORAGE);
       if (!key || forcePrompt) {
-        const entered = prompt('Paste your Gemini API key (saved only on this device):', key || '');
+        const entered = prompt('Gemini API key (saved locally):', key || '');
         if (entered && entered.trim()) {
           key = entered.trim();
-          localStorage.setItem(STORAGE_KEY, key);
+          localStorage.setItem(KEY_STORAGE, key);
         }
       }
       return key;
     }
 
-    keyBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      getApiKey(true);
-    });
+    function configureBridge() {
+      const currentUrl = localStorage.getItem(BRIDGE_URL_STORAGE) || '';
+      const currentToken = localStorage.getItem(BRIDGE_TOKEN_STORAGE) || '';
+      const url = prompt('Apps Script Web App URL (leave blank to disable):', currentUrl);
+      if (url !== null) localStorage.setItem(BRIDGE_URL_STORAGE, url.trim());
+      const token = prompt('Apps Script SECRET_TOKEN:', currentToken);
+      if (token !== null) localStorage.setItem(BRIDGE_TOKEN_STORAGE, token.trim());
+    }
+
+    keyBtn.addEventListener('click', (e) => { e.stopPropagation(); getApiKey(true); });
+    syncBtn.addEventListener('click', (e) => { e.stopPropagation(); configureBridge(); });
 
     function setIdleStatus() {
       if (isAwake) {
         document.body.className = 'listening';
         statusEl.textContent = 'LISTENING...';
-      } else if (isRunning) {
+      } else if (isRunning && !isIOS) {
         document.body.className = 'standby';
         statusEl.textContent = 'SAY "HEY STEVEN"';
       } else {
         document.body.className = '';
-        statusEl.textContent = 'TAP TO START "HEY STEVEN"';
+        statusEl.textContent = isIOS ? 'TAP TO TALK' : 'TAP TO START STEVEN';
       }
     }
 
@@ -184,33 +229,54 @@
       isSpeaking = true;
       document.body.className = 'listening speaking';
       statusEl.textContent = text;
+      addFeed('STEVEN: ' + text);
 
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.05;
-      utter.pitch = 1.05;
-      utter.onend = () => {
-        isSpeaking = false;
-        setIdleStatus();
-      };
-      utter.onerror = () => {
-        isSpeaking = false;
-        setIdleStatus();
-      };
+      utter.onend = () => { isSpeaking = false; setIdleStatus(); };
+      utter.onerror = () => { isSpeaking = false; setIdleStatus(); };
 
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
     }
 
+    async function runBridgeAction(payload) {
+      const url = localStorage.getItem(BRIDGE_URL_STORAGE);
+      const token = localStorage.getItem(BRIDGE_TOKEN_STORAGE);
+      if (!url || !token || payload.action === 'none') return;
+
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify({ ...payload, token })
+        });
+        addFeed(`SYNC [${payload.action}]: ${payload.text || ''}`);
+      } catch (err) {
+        addFeed('SYNC ERROR: ' + err.message);
+      }
+    }
+
+    function parseModelReply(raw) {
+      const cleaned = raw.replace(/```json|```/gi, '').trim();
+      try {
+        return JSON.parse(cleaned);
+      } catch (_) {
+        return { say: cleaned, action: 'none', text: '', start: '' };
+      }
+    }
+
     async function askGemini(userText) {
       const apiKey = getApiKey();
       if (!apiKey) {
-        document.body.className = '';
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
 
       document.body.className = 'thinking';
       statusEl.textContent = userText;
+      addFeed('YOU: ' + userText);
 
       history.push({ role: 'user', parts: [{ text: userText }] });
       if (history.length > 8) history = history.slice(-8);
@@ -230,30 +296,41 @@
         );
 
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error?.message || 'API error');
-        }
+        if (!res.ok) throw new Error(data.error?.message || 'API error');
 
-        const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'I did not catch that.';
+        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '{"say":"No response.","action":"none"}';
+        const parsed = parseModelReply(rawText);
+        const reply = parsed.say || 'Done.';
+
         history.push({ role: 'model', parts: [{ text: reply }] });
+        if (parsed.action && parsed.action !== 'none') {
+          await runBridgeAction({
+            action: parsed.action,
+            title: parsed.text || userText,
+            text: parsed.text || userText,
+            start: parsed.start || ''
+          });
+        }
         speak(reply);
       } catch (err) {
         history.pop();
         document.body.className = 'standby';
         statusEl.textContent = 'ERROR: ' + err.message;
+        addFeed('ERROR: ' + err.message);
       }
     }
 
-    function startWakeListener() {
+    function startListening(continuousMode) {
       if (!getApiKey()) {
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
       if (!SpeechRecognition) {
-        speak('Voice input needs Chrome.');
+        speak('Voice recognition is unavailable in this browser.');
         return;
       }
-      if (isRunning) {
+
+      if (recognition && !continuousMode) {
         isAwake = true;
         setIdleStatus();
         return;
@@ -261,7 +338,7 @@
 
       recognition = new SpeechRecognition();
       recognition.lang = 'en-US';
-      recognition.continuous = true;
+      recognition.continuous = continuousMode;
       recognition.interimResults = false;
 
       recognition.onresult = (event) => {
@@ -269,15 +346,16 @@
         const heard = event.results[event.results.length - 1][0].transcript.trim();
         if (!heard) return;
 
+        if (!continuousMode) {
+          askGemini(heard);
+          return;
+        }
+
         if (!isAwake) {
           if (WAKE_WORD.test(heard)) {
-            const inlineCommand = heard.replace(WAKE_WORD, '').trim();
-            if (inlineCommand.length > 2) {
-              askGemini(inlineCommand);
-            } else {
-              isAwake = true;
-              speak('Yes?');
-            }
+            const inlineCmd = heard.replace(WAKE_WORD, '').trim();
+            if (inlineCmd.length > 2) askGemini(inlineCmd);
+            else { isAwake = true; speak('Yes?'); }
           }
         } else {
           isAwake = false;
@@ -285,30 +363,25 @@
         }
       };
 
-      recognition.onerror = () => {};
-
       recognition.onend = () => {
-        if (isRunning) {
-          setTimeout(() => {
-            try { recognition.start(); } catch (_) {}
-          }, 300);
+        if (isRunning && continuousMode) {
+          setTimeout(() => { try { recognition.start(); } catch (_) {} }, 300);
+        } else {
+          setIdleStatus();
         }
       };
 
       isRunning = true;
+      isAwake = !continuousMode;
       setIdleStatus();
-      try {
-        recognition.start();
-      } catch (_) {}
+      try { recognition.start(); } catch (_) {}
     }
 
     stage.addEventListener('click', async () => {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        try {
-          await document.documentElement.requestFullscreen();
-        } catch (_) {}
+        try { await document.documentElement.requestFullscreen(); } catch (_) {}
       }
-      startWakeListener();
+      startListening(!isIOS);
     });
   </script>
 </body>
