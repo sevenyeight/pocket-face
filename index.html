@@ -51,7 +51,7 @@
       transition: all 0.2s ease;
     }
 
-    /* Waveform Bars (hidden until listening/speaking) */
+    /* Waveform Bars */
     #wave {
       display: none;
       align-items: center;
@@ -80,11 +80,28 @@
 
     #status {
       font-size: 13px;
-      letter-spacing: 1px;
-      opacity: 0.8;
+      letter-spacing: 0.6px;
+      opacity: 0.85;
       text-align: center;
-      padding: 0 14px;
+      padding: 0 16px;
       min-height: 20px;
+      max-height: 72px;
+      overflow: hidden;
+    }
+
+    #key-btn {
+      position: fixed;
+      top: 10px;
+      right: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #00f0ff;
+      border: 1px solid rgba(0, 240, 255, 0.3);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      cursor: pointer;
+      z-index: 10;
     }
 
     @keyframes blink {
@@ -98,6 +115,8 @@
   </style>
 </head>
 <body>
+  <button id="key-btn" type="button">KEY</button>
+
   <div id="stage">
     <div id="eyes">
       <div class="eye"></div>
@@ -116,14 +135,38 @@
   <script>
     const stage = document.getElementById('stage');
     const statusEl = document.getElementById('status');
+    const keyBtn = document.getElementById('key-btn');
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const STORAGE_KEY = 'gemini_api_key';
+    const MODEL = 'gemini-2.5-flash';
+    const SYSTEM_PROMPT = 'You are a friendly, concise pocket companion living inside a flip phone. Reply in 1 to 2 short spoken sentences with no markdown, asterisks, or emojis.';
+
+    let history = [];
+
+    function getApiKey(forcePrompt = false) {
+      let key = localStorage.getItem(STORAGE_KEY);
+      if (!key || forcePrompt) {
+        const entered = prompt('Paste your Gemini API key (saved only on this device):', key || '');
+        if (entered && entered.trim()) {
+          key = entered.trim();
+          localStorage.setItem(STORAGE_KEY, key);
+        }
+      }
+      return key;
+    }
+
+    keyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      getApiKey(true);
+    });
 
     function speak(text) {
       document.body.className = 'listening speaking';
       statusEl.textContent = text;
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.05;
-      utter.pitch = 1.1;
+      utter.pitch = 1.05;
       utter.onend = () => {
         document.body.className = '';
         statusEl.textContent = 'TAP TO TALK';
@@ -132,11 +175,55 @@
       window.speechSynthesis.speak(utter);
     }
 
-    function listen() {
-      if (!SpeechRecognition) {
-        speak("Hey! Tap ready, voice input needs Chrome.");
+    async function askGemini(userText) {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        document.body.className = '';
+        statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
+
+      history.push({ role: 'user', parts: [{ text: userText }] });
+      if (history.length > 8) history = history.slice(-8);
+
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+              contents: history
+            })
+          }
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error?.message || 'API error');
+        }
+
+        const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'I did not catch that.';
+        history.push({ role: 'model', parts: [{ text: reply }] });
+        speak(reply);
+      } catch (err) {
+        history.pop();
+        document.body.className = '';
+        statusEl.textContent = 'ERROR: ' + err.message;
+      }
+    }
+
+    function listen() {
+      if (!getApiKey()) {
+        statusEl.textContent = 'TAP KEY TO ADD API KEY';
+        return;
+      }
+      if (!SpeechRecognition) {
+        speak('Voice input needs Chrome.');
+        return;
+      }
+
       const recognition = new SpeechRecognition();
       recognition.lang = 'en-US';
       recognition.interimResults = false;
@@ -149,14 +236,7 @@
         const heard = event.results[0][0].transcript;
         document.body.className = 'thinking';
         statusEl.textContent = heard;
-        setTimeout(() => {
-          if (heard.toLowerCase().includes('time')) {
-            const now = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-            speak(`It is ${now}.`);
-          } else {
-            speak(`You said: ${heard}`);
-          }
-        }, 400);
+        askGemini(heard);
       };
 
       recognition.onerror = () => {
