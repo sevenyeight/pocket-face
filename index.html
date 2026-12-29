@@ -184,7 +184,10 @@
     let isBusy = false;
     let handsFree = true;
     let restartTimer = null;
+    let silenceTimer = null;
     let lastTranscript = '';
+    let hasFinalResult = false;
+    let isFinalizing = false;
 
     function addFeed(line) {
       const div = document.createElement('div');
@@ -192,16 +195,18 @@
       feedEl.prepend(div);
     }
 
-    function clearRestartTimer() {
+    function clearTimers() {
       clearTimeout(restartTimer);
+      clearTimeout(silenceTimer);
       restartTimer = null;
+      silenceTimer = null;
     }
 
-    function scheduleListen(delayMs = 700, hint = 'SAY "HEY STEVEN"') {
-      clearRestartTimer();
-      if (!handsFree || isSpeaking || isListening || isBusy) return;
+    function scheduleListen(delayMs = 1400, hint = 'SAY "HEY STEVEN"') {
+      clearTimers();
+      if (document.hidden || !handsFree || isSpeaking || isListening || isBusy) return;
       restartTimer = setTimeout(() => {
-        if (!handsFree || isSpeaking || isListening || isBusy) return;
+        if (document.hidden || !handsFree || isSpeaking || isListening || isBusy) return;
         statusEl.textContent = hint;
         startSingleListen(true);
       }, delayMs);
@@ -239,7 +244,7 @@
     });
 
     function speak(text) {
-      clearRestartTimer();
+      clearTimers();
       isSpeaking = true;
       document.body.className = 'listening speaking';
       statusEl.textContent = text;
@@ -249,7 +254,7 @@
         isSpeaking = false;
         document.body.className = 'standby';
         statusEl.textContent = handsFree ? 'SAY "HEY STEVEN"' : 'PAUSED — TAP EYES';
-        scheduleListen(900);
+        scheduleListen(1200);
       };
 
       const utter = new SpeechSynthesisUtterance(text);
@@ -292,14 +297,14 @@
       const apiKey = getApiKey();
       if (!apiKey) {
         handsFree = false;
-        clearRestartTimer();
+        clearTimers();
         document.body.className = 'standby';
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
 
       isBusy = true;
-      clearRestartTimer();
+      clearTimers();
       document.body.className = 'thinking';
       statusEl.textContent = userText;
       addFeed('YOU: ' + userText);
@@ -345,14 +350,14 @@
         document.body.className = 'standby';
         statusEl.textContent = 'ERROR: ' + err.message;
         addFeed('ERROR: ' + err.message);
-        scheduleListen(1500);
+        scheduleListen(1800);
       }
     }
 
     function startSingleListen(isAuto = false) {
       if (!getApiKey()) {
         handsFree = false;
-        clearRestartTimer();
+        clearTimers();
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
@@ -360,14 +365,17 @@
         statusEl.textContent = 'NO SPEECH API IN THIS BROWSER';
         return;
       }
-      if (isSpeaking || isBusy) return;
+      if (document.hidden || isSpeaking || isBusy) return;
       if (isListening && recognition) {
         try { recognition.stop(); } catch (_) {}
         return;
       }
 
-      clearRestartTimer();
+      clearTimers();
       lastTranscript = '';
+      hasFinalResult = false;
+      isFinalizing = false;
+
       recognition = new SpeechRecognition();
       recognition.lang = 'en-US';
       recognition.continuous = false;
@@ -380,35 +388,52 @@
       };
 
       recognition.onresult = (event) => {
+        clearTimeout(silenceTimer);
         let text = '';
         for (let i = 0; i < event.results.length; i++) {
           text += event.results[i][0].transcript;
         }
         lastTranscript = text.trim();
+        hasFinalResult = event.results[event.results.length - 1].isFinal;
         statusEl.textContent = 'HEARD: ' + lastTranscript;
+
+        if (hasFinalResult && (!isAuto || WAKE_WORD.test(lastTranscript))) {
+          silenceTimer = setTimeout(() => {
+            if (isListening && recognition) {
+              try { recognition.stop(); } catch (_) {}
+            }
+          }, 1100);
+        }
       };
 
       recognition.onerror = (event) => {
+        clearTimeout(silenceTimer);
         isListening = false;
         document.body.className = 'standby';
+
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           handsFree = false;
           statusEl.textContent = 'MIC BLOCKED — TAP EYES TO RETRY';
           return;
         }
+        if (event.error === 'aborted') {
+          return;
+        }
+
         statusEl.textContent = 'MIC ERR: ' + event.error;
-        scheduleListen(1200, 'SAY "HEY STEVEN"');
+        scheduleListen(1600, 'SAY "HEY STEVEN"');
       };
 
       recognition.onend = () => {
+        clearTimeout(silenceTimer);
         isListening = false;
-        if (isSpeaking || isBusy) return;
+        if (isFinalizing || isSpeaking || isBusy) return;
 
         const transcript = lastTranscript.trim();
         if (!transcript) {
           document.body.className = 'standby';
           statusEl.textContent = handsFree ? 'SAY "HEY STEVEN"' : 'PAUSED — TAP EYES';
-          scheduleListen(500);
+          scheduleListen(1400);
           return;
         }
 
@@ -416,11 +441,12 @@
         const cleaned = transcript.replace(WAKE_WORD, '').replace(/^[\s,:-]+/, '').trim();
 
         if (!isAuto || hasWake) {
+          isFinalizing = true;
           askGemini(cleaned || transcript);
         } else {
           document.body.className = 'standby';
           statusEl.textContent = 'SAY "HEY STEVEN"';
-          scheduleListen(400);
+          scheduleListen(1400);
         }
       };
 
@@ -429,14 +455,25 @@
       } catch (err) {
         isListening = false;
         statusEl.textContent = 'START ERR: ' + err.message;
-        scheduleListen(1500);
+        scheduleListen(1800);
       }
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        clearTimers();
+        if (isListening && recognition) {
+          try { recognition.abort(); } catch (_) {}
+        }
+      } else if (handsFree && !isSpeaking && !isBusy) {
+        scheduleListen(900, 'SAY "HEY STEVEN"');
+      }
+    });
 
     stage.addEventListener('click', () => {
       if (isListening && recognition) {
         handsFree = false;
-        clearRestartTimer();
+        clearTimers();
         try { recognition.stop(); } catch (_) {}
         document.body.className = 'standby';
         statusEl.textContent = 'PAUSED — TAP EYES';
