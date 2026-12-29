@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#000000" />
   <title>Pocket Companion</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -147,7 +150,6 @@
         document.body.className = 'thinking';
         statusEl.textContent = heard;
         setTimeout(() => {
-          // Placeholder reply — can be upgraded to a live AI API later
           if (heard.toLowerCase().includes('time')) {
             const now = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
             speak(`It is ${now}.`);
@@ -172,7 +174,14 @@
       recognition.start();
     }
 
-    stage.addEventListener('click', listen);
+    stage.addEventListener('click', async () => {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        try {
+          await document.documentElement.requestFullscreen();
+        } catch (_) {}
+      }
+      listen();
+    });
   </script>
 </body>
 </html>
