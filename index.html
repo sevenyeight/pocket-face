@@ -73,6 +73,7 @@
     .bar:nth-child(5) { animation-delay: 0.4s; }
 
     /* States */
+    body.standby .eye { opacity: 0.75; box-shadow: 0 0 14px rgba(0, 240, 255, 0.45); }
     body.listening #eyes { display: none; }
     body.listening #wave { display: flex; }
     body.speaking .bar { background: #39ff14; box-shadow: 0 0 14px rgba(57, 255, 20, 0.8); animation-duration: 0.45s; }
@@ -129,7 +130,7 @@
       <div class="bar"></div>
       <div class="bar"></div>
     </div>
-    <div id="status">TAP TO TALK</div>
+    <div id="status">TAP TO START "HEY STEVEN"</div>
   </div>
 
   <script>
@@ -140,9 +141,23 @@
 
     const STORAGE_KEY = 'gemini_api_key';
     const MODEL = 'models/gemini-3.5-flash-lite';
-    const SYSTEM_PROMPT = 'You are a friendly, concise pocket companion living inside a flip phone. Reply in 1 to 2 short spoken sentences with no markdown, asterisks, or emojis.';
+    const NTFY_TOPIC = 'd78-cat22-log-8492'; // Change this to your own private topic
+    const WAKE_WORD = /\b(hey\s+)?steven\b/i;
+    const SYSTEM_PROMPT = 'You are Steven, a friendly, concise pocket companion living inside a flip phone. Reply in 1 to 2 short spoken sentences with no markdown, asterisks, or emojis.';
 
     let history = [];
+    let recognition = null;
+    let isRunning = false;
+    let isAwake = false;
+    let isSpeaking = false;
+
+    function logToMac(text) {
+      if (!NTFY_TOPIC) return;
+      fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
+        method: 'POST',
+        body: text
+      }).catch(() => {});
+    }
 
     function getApiKey(forcePrompt = false) {
       let key = localStorage.getItem(STORAGE_KEY);
@@ -161,16 +176,36 @@
       getApiKey(true);
     });
 
+    function setIdleStatus() {
+      if (isAwake) {
+        document.body.className = 'listening';
+        statusEl.textContent = 'LISTENING...';
+      } else if (isRunning) {
+        document.body.className = 'standby';
+        statusEl.textContent = 'SAY "HEY STEVEN"';
+      } else {
+        document.body.className = '';
+        statusEl.textContent = 'TAP TO START "HEY STEVEN"';
+      }
+    }
+
     function speak(text) {
+      isSpeaking = true;
       document.body.className = 'listening speaking';
       statusEl.textContent = text;
+
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.05;
       utter.pitch = 1.05;
       utter.onend = () => {
-        document.body.className = '';
-        statusEl.textContent = 'TAP TO TALK';
+        isSpeaking = false;
+        setIdleStatus();
       };
+      utter.onerror = () => {
+        isSpeaking = false;
+        setIdleStatus();
+      };
+
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
     }
@@ -182,6 +217,10 @@
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
       }
+
+      document.body.className = 'thinking';
+      statusEl.textContent = userText;
+      logToMac('YOU: ' + userText);
 
       history.push({ role: 'user', parts: [{ text: userText }] });
       if (history.length > 8) history = history.slice(-8);
@@ -207,15 +246,17 @@
 
         const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'I did not catch that.';
         history.push({ role: 'model', parts: [{ text: reply }] });
+        logToMac('AI: ' + reply);
         speak(reply);
       } catch (err) {
         history.pop();
-        document.body.className = '';
+        document.body.className = 'standby';
         statusEl.textContent = 'ERROR: ' + err.message;
+        logToMac('ERROR: ' + err.message);
       }
     }
 
-    function listen() {
+    function startWakeListener() {
       if (!getApiKey()) {
         statusEl.textContent = 'TAP KEY TO ADD API KEY';
         return;
@@ -224,35 +265,56 @@
         speak('Voice input needs Chrome.');
         return;
       }
+      if (isRunning) {
+        // Manual tap while running toggles immediate listening
+        isAwake = true;
+        setIdleStatus();
+        return;
+      }
 
-      const recognition = new SpeechRecognition();
+      recognition = new SpeechRecognition();
       recognition.lang = 'en-US';
+      recognition.continuous = true;
       recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      document.body.className = 'listening';
-      statusEl.textContent = 'LISTENING...';
 
       recognition.onresult = (event) => {
-        const heard = event.results[0][0].transcript;
-        document.body.className = 'thinking';
-        statusEl.textContent = heard;
-        askGemini(heard);
-      };
+        if (isSpeaking) return; // Ignore its own voice output
+        const heard = event.results[event.results.length - 1][0].transcript.trim();
+        if (!heard) return;
 
-      recognition.onerror = () => {
-        document.body.className = '';
-        statusEl.textContent = 'TAP TO TRY AGAIN';
-      };
-
-      recognition.onend = () => {
-        if (document.body.className === 'listening') {
-          document.body.className = '';
-          statusEl.textContent = 'TAP TO TALK';
+        if (!isAwake) {
+          if (WAKE_WORD.test(heard)) {
+            const inlineCommand = heard.replace(WAKE_WORD, '').trim();
+            if (inlineCommand.length > 2) {
+              askGemini(inlineCommand);
+            } else {
+              isAwake = true;
+              speak('Yes?');
+            }
+          }
+        } else {
+          isAwake = false;
+          askGemini(heard);
         }
       };
 
-      recognition.start();
+      recognition.onerror = () => {
+        // Keep looping silently on minor timeouts/no-speech
+      };
+
+      recognition.onend = () => {
+        if (isRunning) {
+          setTimeout(() => {
+            try { recognition.start(); } catch (_) {}
+          }, 300);
+        }
+      };
+
+      isRunning = true;
+      setIdleStatus();
+      try {
+        recognition.start();
+      } catch (_) {}
     }
 
     stage.addEventListener('click', async () => {
@@ -261,7 +323,7 @@
           await document.documentElement.requestFullscreen();
         } catch (_) {}
       }
-      listen();
+      startWakeListener();
     });
   </script>
 </body>
